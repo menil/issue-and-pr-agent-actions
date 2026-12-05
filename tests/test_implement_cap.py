@@ -214,7 +214,7 @@ def test_a_capped_issue_gets_one_comment_saying_why(
     (write,) = api.writes
     assert write[1] == "/issues/17/comments"
     body = write[2]["body"]
-    assert "3" in body and "not assessed" in body and "ready-to-implement" in body
+    assert "3" in body and "No model was run" in body and "ready-to-implement" in body
     assert body.count(CAPPED_MARKER) == 1 and MARKER not in body
 
 

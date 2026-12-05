@@ -5,6 +5,8 @@ Commands, run by the composite actions under implement/:
 
   fetch          Read an issue, refuse it unless a trusted person stands behind it, and
                  write it to a file for the model to read.
+  route          Say what this run should do next: assess the issue, go straight to the
+                 fix because it has been assessed already, or nothing.
   schema         Print the JSON schema of the verdict, built from the contract below.
   prompt STAGE   Build the model's prompt: the stage's instruction file, then the
                  repository's own notes. STAGE is assess or fix.
@@ -75,6 +77,12 @@ LABEL_STYLE = {
     "effort:large": ("f9d0c4", "Assessed as a large change"),
 }
 ALLOWED_LABELS = frozenset(LABEL_STYLE)
+# The labels that start or stop a run. A person applies the first two; the code applies
+# the others once the fix stage is done.
+TRIGGER_LABEL = "ready-to-implement"
+NO_AGENT_LABEL = "no-agent"
+OPENED_LABEL = "pr-open"
+NEEDS_HUMAN_LABEL = "needs-human"
 REPRO_LABELS = {
     "yes": "repro:confirmed",
     "no": "repro:failed",
@@ -637,8 +645,30 @@ def check_changes(paths: list[str]) -> list[str]:
 # --- what is written ---
 
 
-def make_report(verdict: Verdict) -> Report:
-    """Decide the labels and the comment from a validated verdict."""
+def _closing_line(proceed: bool, assess_only: bool) -> str:
+    """What the assessment comment says happens next."""
+    if assess_only:
+        advice = (
+            ""
+            if proceed
+            else " The assessment does not recommend one; the label attempts it anyway."
+        )
+        return (
+            "No pull request was started. To have one attempted, apply "
+            f"`{TRIGGER_LABEL}`.{advice}"
+        )
+    if proceed:
+        return "A pull request will be opened for a maintainer to review."
+    return (
+        "No pull request will be opened from this; a maintainer should decide what to "
+        f"do. Applying `{TRIGGER_LABEL}` (take it off first if it is already on) "
+        "attempts one anyway."
+    )
+
+
+def make_report(verdict: Verdict, assess_only: bool = False) -> Report:
+    """Decide the labels and the comment from a validated verdict. With `assess_only`
+    the run stops at the comment, whatever the gate says."""
     labels: list[str] = []
     if verdict.reproduced in REPRO_LABELS:
         labels.append(REPRO_LABELS[verdict.reproduced])
@@ -661,14 +691,8 @@ def make_report(verdict: Verdict) -> Report:
         safe = sanitize_or_drop(text, limit, f"the {heading.lower()}") if text else None
         if safe:
             lines += [f"**{heading}**", "", safe, ""]
-    lines += [
-        "A pull request will be opened for a maintainer to review."
-        if proceed
-        else "No pull request will be opened from this; a maintainer should decide what to do.",
-        "",
-        MARKER,
-    ]
-    return Report("\n".join(lines), tuple(labels), proceed)
+    lines += [_closing_line(proceed, assess_only), "", MARKER]
+    return Report("\n".join(lines), tuple(labels), proceed and not assess_only)
 
 
 def has_marker(comments: list[Any], marker: str = MARKER) -> bool:
@@ -677,6 +701,47 @@ def has_marker(comments: list[Any], marker: str = MARKER) -> bool:
         isinstance(comment, dict) and marker in str(comment.get("body") or "")
         for comment in comments
     )
+
+
+# --- what a run does next ---
+
+# `next` as the assess stage reports it. `capped` is a fix the daily limit of 0 pauses.
+NEXT_ASSESS = "assess"
+NEXT_FIX = "fix"
+NEXT_STOP = "stop"
+NEXT_CAPPED = "capped"
+
+
+def _is_own_assessment(comment: Any) -> bool:
+    """Whether the workflow's bot left this assessment. Anyone can type the marker, and a
+    typed one must not be enough to skip the assessment."""
+    if not isinstance(comment, dict):
+        return False
+    user = comment.get("user")
+    return (
+        isinstance(user, dict)
+        and user.get("login") == BOT_LOGIN
+        and MARKER in str(comment.get("body") or "")
+    )
+
+
+def next_step(
+    labels: frozenset[str], comments: list[Any], labelled: bool, cap: int
+) -> str:
+    """What this run should do, from the issue as it is now, not as the event saw it:
+    a label applied while an assessment was still running is queued behind it, and its
+    event does not know the assessment happened.
+
+    An assessed issue is never assessed again. A maintainer's label on one is the decision
+    to attempt the fix, whatever the assessment said: the fix stage still changes nothing
+    unless it can show the problem with a failing test."""
+    if labels & {NO_AGENT_LABEL, OPENED_LABEL, NEEDS_HUMAN_LABEL}:
+        return NEXT_STOP
+    if not any(_is_own_assessment(comment) for comment in comments):
+        return NEXT_ASSESS
+    if not labelled:
+        return NEXT_STOP
+    return NEXT_CAPPED if cap == 0 else NEXT_FIX
 
 
 # --- the daily cap ---
@@ -775,11 +840,8 @@ def apply_report(
 
 # --- the issue, once the pull request is open ---
 
-TRIGGER_LABEL = "ready-to-implement"
-OPENED_LABEL = "pr-open"
 PR_OPEN_COLOR = "8250df"
 PR_OPEN_DESCRIPTION = "A pull request was opened for this issue"
-NEEDS_HUMAN_LABEL = "needs-human"
 NEEDS_HUMAN_COLOR = "e99695"
 NEEDS_HUMAN_DESCRIPTION = "The agent could not do this; a person should"
 # What the fix stage did: opened a pull request, or changed nothing because it could not
@@ -913,8 +975,9 @@ def no_change_comment(reason: str = "", denied: Sequence[str] = ()) -> str:
             "model may run are named in the workflow."
         )
     parts.append(
-        "To try it again anyway, remove its `repro:` labels and `needs-human`, delete the "
-        "assessment comment, and apply `ready-to-implement` again."
+        "To try it again anyway, remove `needs-human` and apply `ready-to-implement` "
+        "again. To have it assessed afresh first, also delete the assessment comment and "
+        "remove the `repro:` labels."
     )
     parts.append(NO_CHANGE_MARKER)
     return "\n\n".join(parts)
@@ -1014,7 +1077,7 @@ def run_report() -> None:
         print(f"::warning::No usable verdict for #{number} ({type(error).__name__}).")
         _set_output("proceed", "false")
         return
-    report = make_report(verdict)
+    report = make_report(verdict, os.environ.get("ASSESS_ONLY", "") == "true")
     labels = triage.github_request("GET", repo, "/labels?per_page=100", token) or []
     repo_labels = frozenset(
         label["name"]
@@ -1067,6 +1130,34 @@ def run_check_cap() -> None:
     _set_output("capped", str(capped).lower())
 
 
+def _label_names(issue: Any) -> frozenset[str]:
+    """The issue's label names in lower case, as GitHub compares them."""
+    labels = issue.get("labels") if isinstance(issue, dict) else None
+    return frozenset(
+        label["name"].lower()
+        for label in (labels if isinstance(labels, list) else [])
+        if isinstance(label, dict) and isinstance(label.get("name"), str)
+    )
+
+
+def run_route() -> None:
+    repo, token, number = _settings()
+    cap = _cap_from_environment()
+    issue = triage.github_request("GET", repo, f"/issues/{number}", token)
+    comments = triage.github_request(
+        "GET", repo, f"/issues/{number}/comments?per_page=100", token
+    )
+    step = next_step(
+        _label_names(issue),
+        comments if isinstance(comments, list) else [],
+        # The labeller is passed only when a label started the run.
+        bool(os.environ.get("ACTOR_LOGIN", "")),
+        cap,
+    )
+    print(f"Next for #{number}: {step}.")
+    _set_output("next", step)
+
+
 def _run_url(repo: str) -> str | None:
     server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
     run_id = os.environ.get("GITHUB_RUN_ID", "")
@@ -1089,8 +1180,8 @@ def run_notify(kind: str) -> None:
     if kind == "capped":
         cap = _cap_from_environment()
         body = (
-            f"This issue was not assessed: the repository has reached its limit of {cap} "
-            "automated assessments in the last 24 hours, so no model was run on it. "
+            f"No model was run on this issue: the repository has reached its limit of {cap} "
+            "automated assessments in the last 24 hours. "
             "Apply `ready-to-implement` again later to try again.\n\n"
             f"{CAPPED_MARKER}"
         )
@@ -1100,10 +1191,11 @@ def run_notify(kind: str) -> None:
         body = (
             "A run for this issue failed before it finished, so no pull request was "
             f"opened by it. Nothing was merged, approved or closed.{log}\n\n"
-            "To try again, a maintainer removes any `repro:` labels, deletes the "
-            f"assessment comment and any `agent/issue-{number}` or "
-            f"`agent/issue-{number}-*` branch, "
-            f"and applies `ready-to-implement` again.\n\n{FAILED_MARKER}"
+            f"To try again, a maintainer deletes any `agent/issue-{number}` or "
+            f"`agent/issue-{number}-*` branch, then removes `ready-to-implement` and "
+            "applies it again. An issue that already has its assessment goes straight to "
+            "the fix; to have it assessed afresh, also delete the assessment comment and "
+            f"remove the `repro:` labels.\n\n{FAILED_MARKER}"
         )
     triage.github_request(
         "POST", repo, f"/issues/{number}/comments", token, {"body": body}
@@ -1279,6 +1371,7 @@ def run_denials() -> None:
 
 COMMANDS = {
     "fetch": run_fetch,
+    "route": run_route,
     "schema": run_schema,
     "report": run_report,
     "check-changes": run_check_changes,

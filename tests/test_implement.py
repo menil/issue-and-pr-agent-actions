@@ -19,6 +19,7 @@ from implement import (
     has_marker,
     issue_markdown,
     make_report,
+    next_step,
     parse_verdict,
     write_issue_file,
 )
@@ -455,6 +456,19 @@ def test_an_empty_summary_and_evidence_leave_no_empty_headings() -> None:
     assert "**Summary**" not in comment and "**Evidence**" not in comment
 
 
+@pytest.mark.parametrize(
+    ("valid", "recommended"), [("yes", True), ("no", False), ("unclear", False)]
+)
+def test_an_assessment_only_report_never_proceeds_and_says_how_to_go_on(
+    valid: str, recommended: bool
+) -> None:
+    report = make_report(_verdict(valid=valid), assess_only=True)
+    assert not report.proceed
+    assert "No pull request was started" in report.comment
+    assert "apply `ready-to-implement`" in report.comment
+    assert ("does not recommend one" not in report.comment) is recommended
+
+
 # --- writing it ---
 
 
@@ -758,3 +772,76 @@ def test_an_unknown_command_is_a_usage_error() -> None:
 def test_has_marker() -> None:
     assert has_marker([{"body": f"x {MARKER}"}])
     assert not has_marker([{"body": "x"}, {"body": None}, "junk"])
+
+
+def test_report_in_assess_only_mode_writes_and_does_not_proceed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = FakeGitHub()
+    verdict = json.dumps(
+        {
+            "valid": "yes",
+            "reproduced": "not_applicable",
+            "effort": "small",
+            "evidence": "",
+            "summary": "A request.",
+        }
+    )
+    code, output = _run(
+        "report", api, tmp_path, monkeypatch, VERDICT=verdict, ASSESS_ONLY="true"
+    )
+    assert code == 0 and output.strip() == "proceed=false"
+    assert "No pull request was started" in api.writes[-1][2]["body"]
+
+
+# --- what a run does next ---
+
+
+def _assessment(login: str = "github-actions[bot]") -> dict[str, Any]:
+    return {"body": f"Assessment.\n\n{MARKER}", "user": {"login": login}}
+
+
+@pytest.mark.parametrize(
+    ("labels", "assessed", "labelled", "cap", "expected"),
+    [
+        ((), False, False, 5, "assess"),
+        ((), False, True, 5, "assess"),
+        ((), False, True, 0, "assess"),  # the cap check then stops it
+        ((), True, True, 5, "fix"),
+        (("repro:failed", "effort:large"), True, True, 5, "fix"),
+        ((), True, True, 0, "capped"),
+        ((), True, False, 5, "stop"),
+        (("pr-open",), True, True, 5, "stop"),
+        (("needs-human",), True, True, 5, "stop"),
+        (("no-agent",), False, True, 5, "stop"),
+    ],
+)
+def test_the_next_step(
+    labels: tuple[str, ...], assessed: bool, labelled: bool, cap: int, expected: str
+) -> None:
+    comments = [_assessment()] if assessed else []
+    assert next_step(frozenset(labels), comments, labelled, cap) == expected
+
+
+def test_a_typed_marker_does_not_skip_the_assessment() -> None:
+    assert next_step(frozenset(), [_assessment("mallory")], True, 5) == "assess"
+
+
+@pytest.mark.parametrize(
+    ("issue_labels", "actor", "expected"),
+    [([], "maint", "fix"), ([], "", "stop"), (["PR-Open"], "maint", "stop")],
+)
+def test_route_reads_the_issue_as_it_is_now(
+    issue_labels: list[str],
+    actor: str,
+    expected: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    api = FakeGitHub(
+        issue={"labels": [{"name": name} for name in issue_labels]},
+        comments=[_assessment()],
+    )
+    code, output = _run("route", api, tmp_path, monkeypatch, ACTOR_LOGIN=actor)
+    assert code == 0 and output.strip() == f"next={expected}"
+    assert api.writes == []

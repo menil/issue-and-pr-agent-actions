@@ -17,6 +17,10 @@ inputs:
   verdict:
     description: "The verdict output of the assess stage. It is validated here; an empty or malformed one means no fix."
     required: true
+  assess_only:
+    description: "'true' to stop at the assessment: no fix follows, and the comment says to apply ready-to-implement to have one attempted."
+    required: false
+    default: 'false'
 
 outputs:
   proceed:
@@ -38,4 +42,5 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github_token }}
         ISSUE_NUMBER: ${{ inputs.issue_number }}
         VERDICT: ${{ inputs.verdict }}
+        ASSESS_ONLY: ${{ inputs.assess_only }}
       run: python ${{ github.action_path }}/../../src/implement.py report

@@ -105,9 +105,32 @@ def test_anyone_elses_new_issue_never_runs_on_its_own(association: str) -> None:
     assert not _runs(_event(association=association))
 
 
-@pytest.mark.parametrize("auto", [None, "", "false", "no", "1"])
-def test_a_new_issue_does_not_run_unless_auto_is_exactly_true(auto: str | None) -> None:
+@pytest.mark.parametrize("auto", [None, "", "assess", "Assess"])
+def test_a_new_issue_is_assessed_by_default(auto: str | None) -> None:
+    assert _runs(_event(), agent_auto=auto)
+
+
+@pytest.mark.parametrize("auto", ["off", "false", "no", "0", "1", "assess-only"])
+def test_any_other_value_turns_the_automatic_run_off(auto: str) -> None:
     assert not _runs(_event(), agent_auto=auto)
+
+
+@pytest.mark.parametrize("auto", [None, "assess", "true"])
+def test_an_issue_opened_with_the_trigger_label_is_left_to_the_label(
+    auto: str | None,
+) -> None:
+    """Both events fire. Were the opened one to assess first, the labelled one would find
+    the issue assessed and go to the fix whatever the verdict, which nobody had read."""
+    labels = ("ready-to-implement",)
+    assert not _runs(_event(labels=labels), agent_auto=auto)
+    labelled = _event("labeled", labels=labels, label="ready-to-implement")
+    assert _runs(labelled, agent_auto=auto)
+
+
+@pytest.mark.parametrize("association", ["OWNER", "MEMBER", "COLLABORATOR", "NONE"])
+def test_assess_mode_starts_for_the_same_authors_as_auto(association: str) -> None:
+    event = _event(association=association)
+    assert _runs(event, agent_auto="assess") is _runs(event, agent_auto="true")
 
 
 def test_a_maintainers_label_starts_a_run_even_without_auto_and_for_a_stranger() -> (
@@ -144,14 +167,26 @@ def test_no_agent_stops_everything(action: str) -> None:
     assert not _runs(event)
 
 
-@pytest.mark.parametrize(
-    "label", ["repro:confirmed", "repro:failed", "repro:not-applicable"]
-)
-@pytest.mark.parametrize("action", ["opened", "labeled"])
-def test_an_issue_that_was_assessed_is_not_assessed_again(
-    action: str, label: str
+REPRO = ["repro:confirmed", "repro:failed", "repro:not-applicable", "repro:by-reading"]
+
+
+@pytest.mark.parametrize("label", REPRO)
+@pytest.mark.parametrize("auto", [None, "assess", "true"])
+def test_an_assessed_issue_does_not_start_again_on_its_own(
+    auto: str, label: str
 ) -> None:
-    event = _event(action, labels=(label,), label="ready-to-implement")
+    assert not _runs(_event(labels=(label,)), agent_auto=auto)
+
+
+@pytest.mark.parametrize("label", REPRO)
+def test_the_maintainers_label_on_an_assessed_issue_does_start(label: str) -> None:
+    event = _event("labeled", labels=(label,), label="ready-to-implement")
+    assert _runs(event, agent_auto=None)
+
+
+@pytest.mark.parametrize("label", ["pr-open", "needs-human", "PR-Open"])
+def test_the_label_starts_nothing_once_the_fix_stage_has_finished(label: str) -> None:
+    event = _event("labeled", labels=(label,), label="ready-to-implement")
     assert not _runs(event)
 
 
@@ -175,6 +210,44 @@ def test_the_fix_runs_only_if_the_report_said_proceed(
     outputs = {} if proceed is None else {"proceed": proceed}
     context = {"needs": {"report": {"outputs": outputs}}}
     assert bool(evaluate(_condition("fix"), context)) is runs
+
+
+@pytest.mark.parametrize(
+    ("step", "runs"),
+    [("fix", True), ("assess", False), ("stop", False), ("capped", False), ("", False)],
+)
+def test_the_fix_also_runs_for_an_issue_assessed_before(step: str, runs: bool) -> None:
+    context = {
+        "needs": {"assess": {"outputs": {"next": step}}, "report": {"outputs": {}}}
+    }
+    assert bool(evaluate(_condition("fix"), context)) is runs
+
+
+@pytest.mark.parametrize("step", ["fix", "stop"])
+def test_nothing_is_reported_when_no_assessment_was_made(step: str) -> None:
+    context = _after_assess("")
+    context["needs"]["assess"]["outputs"]["next"] = step
+    assert not evaluate(_step_if("report", "Write the assessment"), context)
+    assert not evaluate(_step_if("report", "Say the daily limit was reached"), context)
+
+
+@pytest.mark.parametrize(
+    ("action", "auto", "only"),
+    [
+        ("opened", "", True),
+        ("opened", "assess", True),
+        ("opened", "true", False),
+        ("labeled", "", False),
+        ("labeled", "assess", False),
+        ("labeled", "true", False),
+    ],
+)
+def test_only_a_new_issue_without_full_auto_stops_at_the_assessment(
+    action: str, auto: str, only: bool
+) -> None:
+    (expression,) = re.findall(r"assess_only: \$\{\{ (.*?) \}\}", TEXT)
+    context = {"github": {"event": _event(action)}, "inputs": {"agent_auto": auto}}
+    assert bool(evaluate(expression, context)) is only
 
 
 @pytest.mark.parametrize(
@@ -447,9 +520,10 @@ def test_the_outputs_the_assess_job_declares_come_from_its_action() -> None:
     assert re.search(
         r"(?m)^      verdict: \$\{\{ steps\.assess\.outputs\.verdict \}\}", TEXT
     )
-    assert re.search(
-        r"(?m)^      capped: \$\{\{ steps\.assess\.outputs\.capped \}\}", TEXT
-    )
+    for name in ("capped", "next"):
+        assert re.search(
+            rf"(?m)^      {name}: \$\{{\{{ steps\.assess\.outputs\.{name} \}}\}}", TEXT
+        )
 
 
 # --- reviewing the pull request the fix opened ---
