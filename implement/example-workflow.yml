@@ -2,10 +2,11 @@
 # places marked EDIT. Read "Issue implementation" in the README first: it needs a repository
 # setting turned on, uses your Claude subscription, and has risks to understand.
 #
-# What it does: for an issue by someone with write access (when AGENT_AUTO is on), or an
-# issue a maintainer labels ready-to-implement, a model assesses whether it is real and
-# reproducible; if so, another run writes a fix and opens a pull request, ready for review.
-# A person reviews and merges it. The model never merges, approves or labels.
+# What it does: a new issue by someone with write access is assessed (a model says whether it
+# is real and reproducible). When a maintainer labels it ready-to-implement, another run writes
+# a fix and opens a pull request, ready for review. A person reviews and merges it. The model
+# never merges, approves or labels. Set AGENT_AUTO to 'true' to go straight to the fix, or to
+# 'off' to turn the automatic assessment off.
 #
 # All the jobs, the guard that decides who may start a run and what each job may touch live
 # in menil/issue-and-pr-agent-actions/.github/workflows/implement.yml, so this file does not change
@@ -37,8 +38,9 @@ jobs:
     # bump it.
     uses: menil/issue-and-pr-agent-actions/.github/workflows/implement.yml@v1
     with:
-      # The repository variables AGENT_AUTO ('true' lets your own new issues start a run) and
-      # AGENT_DAILY_CAP (assessments per 24 hours; 5 if empty, 0 pauses everything).
+      # The repository variables AGENT_AUTO (for your own new issues: assessed if empty,
+      # 'true' also fixes them, 'off' neither) and AGENT_DAILY_CAP (assessments per 24 hours;
+      # 5 if empty, 0 pauses everything).
       agent_auto: ${{ vars.AGENT_AUTO }}
       daily_cap: ${{ vars.AGENT_DAILY_CAP }}
       # EDIT: the commands the model may run to reproduce a problem. Nothing else is allowed

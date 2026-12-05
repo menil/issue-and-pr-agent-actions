@@ -4,10 +4,13 @@
 # does not copy them and a change to them reaches it by changing one version, not by editing
 # its own file.
 #
-# What it does: for an issue by someone with write access (when agent_auto is 'true'), or an
-# issue a maintainer labels ready-to-implement, a model assesses whether it is real and
-# reproducible; if so, another run writes a fix and opens a pull request, ready for review. A
+# What it does: a new issue by someone with write access is assessed (a model says whether it
+# is real and reproducible), and nothing more. When a maintainer then labels it
+# ready-to-implement, another run writes a fix and opens a pull request, ready for review. A
 # person reviews and merges it. The model never merges, approves or labels.
+#
+# agent_auto 'true' goes from the assessment straight to the fix if it passes; 'off' turns the
+# automatic assessment off.
 #
 # Every `uses: menil/issue-and-pr-agent-actions...@vX.Y.Z` below names the release this file ships
 # in, because a file cannot name its own commit. A release is one that has its tag locked
@@ -42,8 +45,10 @@ on:
         default: ''
       agent_auto:
         description: >-
-          Pass the repository variable AGENT_AUTO. Only the exact value 'true' lets an issue
-          opened by an owner, member or collaborator start a run on its own.
+          Pass the repository variable AGENT_AUTO. It decides what an issue opened by an
+          owner, member or collaborator starts on its own: empty (the default) or 'assess'
+          only assesses it; 'true' assesses it and, if it passes, opens a pull request.
+          Anything else, such as 'off', starts nothing.
         type: string
         default: ''
       daily_cap:
@@ -92,21 +97,27 @@ permissions: {}
 jobs:
   assess:
     # Decided before any model runs, from the event alone. A run starts only for:
-    #  - an issue just opened by an owner, member or collaborator, and only if agent_auto is
-    #    'true'; or
+    #  - an issue just opened by an owner, member or collaborator, not yet assessed, unless
+    #    agent_auto turns that off. Not if it was opened with ready-to-implement already on:
+    #    that label's own event does the run, so the assessment still decides about the fix; or
     #  - the ready-to-implement label, applied by someone the action then checks has write
-    #    access (a stranger's issue only ever runs because a maintainer chose it).
-    # Never for a bot, an issue labelled no-agent, or one that has been assessed already.
+    #    access (a stranger's issue only ever runs because a maintainer chose it), on an
+    #    issue the fix stage has not already finished with.
+    # Never for a bot or an issue labelled no-agent. Whether an issue that was assessed
+    # already goes to the fix is decided by the action, from the issue as it is by then.
     if: >-
       github.event.issue.user.type != 'Bot'
       && !contains(github.event.issue.labels.*.name, 'no-agent')
-      && !contains(join(github.event.issue.labels.*.name, ','), 'repro:')
       && (
         (github.event.action == 'opened'
-          && inputs.agent_auto == 'true'
+          && (inputs.agent_auto == '' || inputs.agent_auto == 'assess' || inputs.agent_auto == 'true')
+          && !contains(github.event.issue.labels.*.name, 'ready-to-implement')
+          && !contains(join(github.event.issue.labels.*.name, ','), 'repro:')
           && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association))
         || (github.event.action == 'labeled'
-          && github.event.label.name == 'ready-to-implement')
+          && github.event.label.name == 'ready-to-implement'
+          && !contains(github.event.issue.labels.*.name, 'pr-open')
+          && !contains(github.event.issue.labels.*.name, 'needs-human'))
       )
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -114,6 +125,7 @@ jobs:
       contents: read
       issues: read
     outputs:
+      next: ${{ steps.assess.outputs.next }}
       verdict: ${{ steps.assess.outputs.verdict }}
       capped: ${{ steps.assess.outputs.capped }}
     steps:
@@ -137,7 +149,7 @@ jobs:
 
       - name: Assess the issue
         id: assess
-        uses: menil/issue-and-pr-agent-actions/implement/assess@v1.13.0
+        uses: menil/issue-and-pr-agent-actions/implement/assess@v1.14.0
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           issue_number: ${{ github.event.issue.number }}
@@ -158,15 +170,16 @@ jobs:
     steps:
       - name: Write the assessment
         id: report
-        if: needs.assess.outputs.capped != 'true'
-        uses: menil/issue-and-pr-agent-actions/implement/report@v1.13.0
+        if: needs.assess.outputs.capped != 'true' && needs.assess.outputs.next != 'fix' && needs.assess.outputs.next != 'stop'
+        uses: menil/issue-and-pr-agent-actions/implement/report@v1.14.0
         with:
           issue_number: ${{ github.event.issue.number }}
           verdict: ${{ needs.assess.outputs.verdict }}
+          assess_only: ${{ github.event.action == 'opened' && inputs.agent_auto != 'true' }}
 
       - name: Say the daily limit was reached
         if: needs.assess.outputs.capped == 'true'
-        uses: menil/issue-and-pr-agent-actions/implement/notify@v1.13.0
+        uses: menil/issue-and-pr-agent-actions/implement/notify@v1.14.0
         with:
           issue_number: ${{ github.event.issue.number }}
           kind: capped
@@ -174,7 +187,7 @@ jobs:
 
   fix:
     needs: [assess, report]
-    if: needs.report.outputs.proceed == 'true'
+    if: needs.report.outputs.proceed == 'true' || needs.assess.outputs.next == 'fix'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -207,7 +220,7 @@ jobs:
 
       - name: Fix the issue and open a pull request
         id: fix
-        uses: menil/issue-and-pr-agent-actions/implement/fix@v1.13.0
+        uses: menil/issue-and-pr-agent-actions/implement/fix@v1.14.0
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           issue_number: ${{ github.event.issue.number }}
@@ -248,7 +261,7 @@ jobs:
           fi
 
       - name: Review the pull request
-        uses: menil/issue-and-pr-agent-actions/review@v1.13.0
+        uses: menil/issue-and-pr-agent-actions/review@v1.14.0
         with:
           provider: auto
           pull_request_number: ${{ steps.pr.outputs.number }}
@@ -271,7 +284,7 @@ jobs:
       issues: write
     steps:
       - name: Tidy the issue
-        uses: menil/issue-and-pr-agent-actions/implement/finish@v1.13.0
+        uses: menil/issue-and-pr-agent-actions/implement/finish@v1.14.0
         with:
           issue_number: ${{ github.event.issue.number }}
           outcome: ${{ needs.fix.outputs.outcome }}
@@ -289,7 +302,7 @@ jobs:
       issues: write
     steps:
       - name: Say the run failed
-        uses: menil/issue-and-pr-agent-actions/implement/notify@v1.13.0
+        uses: menil/issue-and-pr-agent-actions/implement/notify@v1.14.0
         with:
           issue_number: ${{ github.event.issue.number }}
           kind: failed

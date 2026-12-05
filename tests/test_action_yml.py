@@ -40,6 +40,7 @@ ACTIONS = [
         "src/implement.py",
         {
             "VERDICT",
+            "ASSESS_ONLY",
             "PULL_REQUEST_URL",
             "OUTCOME",
             "REASON",
@@ -69,7 +70,15 @@ ACTIONS = [
         ROOT / "implement" / "fix" / "action.yml",
         ["src/implement.py"],
         "src/implement.py",
-        {"VERDICT", "DAILY_CAP", "PULL_REQUEST_URL", "OUTCOME", "REASON", "DENIED"},
+        {
+            "VERDICT",
+            "ASSESS_ONLY",
+            "DAILY_CAP",
+            "PULL_REQUEST_URL",
+            "OUTCOME",
+            "REASON",
+            "DENIED",
+        },
         id="implement-fix",
     ),
     pytest.param(
@@ -78,6 +87,7 @@ ACTIONS = [
         "src/implement.py",
         {
             "VERDICT",
+            "ASSESS_ONLY",
             "REPO_NOTES",
             "ACTOR_LOGIN",
             "COMMAND_TOOLS",
@@ -95,6 +105,7 @@ ACTIONS = [
         "src/implement.py",
         {
             "VERDICT",
+            "ASSESS_ONLY",
             "REPO_NOTES",
             "ACTOR_LOGIN",
             "COMMAND_TOOLS",

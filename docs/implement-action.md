@@ -39,7 +39,8 @@ from its documentation:
 | | Decision |
 |---|---|
 | Who starts a run | By default only an issue **opened by someone with write access** (`author_association` is `OWNER`, `MEMBER` or `COLLABORATOR`, checked in the workflow's `if:` and again by `fetch`). When a **label** starts it, the person who applied the label must have write access, whoever wrote the issue, because they are the one spending the run. Anyone else's issue starts nothing; see "Other people's issues". |
-| Automatic or not | Opt-in per repository by a variable, `AGENT_AUTO=true`, default off. With it off, nothing starts until a maintainer applies `ready-to-implement`. |
+| Automatic or not | A new trusted issue is **assessed by default**, and nothing more, so the maintainer reads the verdict before deciding to spend a fix. The variable `AGENT_AUTO` changes that: `true` also fixes; `off` (or any other value) starts nothing until a maintainer applies `ready-to-implement`. Assessing was first opt-in; it became the default so that a repository needs no setting to get it, at the price of a model run for every trusted issue, within the daily limit. |
+| The label on an assessed issue | Goes straight to the fix without assessing again, and overrides the gate: the maintainer has read the verdict. The fix stage's own rule (no change without a failing test) still holds. The alternative, assessing again, would spend a second run to tell the maintainer what they already read. |
 | Stages | Three jobs, because a job's permissions are fixed for all its steps: **assess** (model, read-only), **report** (code only, `issues: write`), then **fix** (model, `contents` and `pull-requests: write`), only if the gate passed. |
 | What the model decides | A verdict and, in stage two, the code of a PR. Never a label, a comment's markdown, a branch name or a command outside the allowlist. |
 | Credentials | **Route A**: the workflow's own `GITHUB_TOKEN` and the Claude subscription token, and nothing else. No personal access token and no GitHub App is installed. The cost is one click per agent pull request (see below). |
@@ -47,11 +48,17 @@ from its documentation:
 
 ## Flow
 
-1. **Guards (no model).** Skip if the issue is from a bot, carries `no-agent`, or
-   already has a `repro:*` label or an open `agent/issue-N` (or `agent/issue-N-*`) branch or PR; skip a
-   second run for the same issue (concurrency group per issue number).
-   Opened by a trusted author and `AGENT_AUTO` is on, or `ready-to-implement` was
-   applied by a person with write access: continue. Otherwise stop.
+1. **Guards (no model).** Skip if the issue is from a bot or carries `no-agent`; run one
+   at a time per issue (concurrency group per issue number).
+   Opened by a trusted author, without a `repro:*` or `ready-to-implement` label, and
+   `AGENT_AUTO` is unset, `assess` or `true`; or `ready-to-implement` was applied by a person with write access to an issue
+   without `pr-open` or `needs-human`: continue. Otherwise stop.
+   Then `route` reads the issue **as it is now** and picks `assess`, `fix` or `stop`. The
+   event cannot be trusted for this: a label applied while an assessment is running is
+   queued behind it, with a payload from before the assessment existed. "Assessed" means
+   the bot's own comment carries the marker; anyone can type the marker, so only the
+   bot's counts. A daily limit of `0` also pauses the straight-to-fix path.
+   The fix stage refuses to push if an `agent/issue-N` branch already exists.
 2. **Assess** (job `assess`). Permissions: `contents: read`, `issues: read`. A checkout of the
    default branch, the model, and a small allowlist of tools: read files, search,
    and run the repository's own test or build command named in the instruction file.
@@ -345,7 +352,7 @@ model, which an outsider's issue text can steer, so they are handled as untruste
 The full model output is still not shown: it is the thing this design keeps out of a public log.
 
 `failure()` is true only when a stage fails, so a run that ends this way does not make `notify`
-comment. The assessment's `repro:` label stays, so the issue is not assessed again by accident.
+comment. The assessment comment stays, so the issue is not assessed again by accident.
 
 ## After the pull request is open
 
@@ -355,7 +362,7 @@ sidebar. So a `finish` job runs after `fix`, with `issues: write` and nothing el
 model:
 
 - It takes `ready-to-implement` off. The workflow does not listen for `unlabeled`, so this
-  starts nothing, and applying the label again later still starts a run.
+  starts nothing. Applying the label again starts a run only once `pr-open` is off.
 - It puts `pr-open` on, creating it with a fixed colour and description if it is missing.
 - It leaves one comment, `A pull request was opened for this issue: #N ...`, whose hidden
   marker names the pull request: a repeated run does not say it twice, and a second attempt

@@ -266,7 +266,10 @@ def test_everything_after_the_limit_is_skipped_when_it_is_reached() -> None:
         f"uses: {MODEL_ACTION}",
     ):
         step = next(s for s in _steps("assess") if marker in s)
-        assert "if: steps.cap.outputs.capped != 'true'" in step, marker
+        assert (
+            "if: steps.route.outputs.next == 'assess' && "
+            "steps.cap.outputs.capped != 'true'" in step
+        ), marker
 
 
 def test_the_run_size_is_still_reported_but_not_for_a_run_that_never_started() -> None:
@@ -276,7 +279,24 @@ def test_the_run_size_is_still_reported_but_not_for_a_run_that_never_started() -
 
 def test_the_assess_stage_hands_the_limit_result_on() -> None:
     head = TEXT["assess"].split("\nruns:\n")[0]
-    assert "value: ${{ steps.cap.outputs.capped }}" in head
+    assert (
+        "value: ${{ steps.route.outputs.next == 'capped' && 'true' || "
+        "steps.cap.outputs.capped }}" in head
+    )
+    assert "value: ${{ steps.route.outputs.next }}" in head
+
+
+def test_the_next_step_is_decided_after_the_author_and_before_anything_is_spent() -> (
+    None
+):
+    text = TEXT["assess"]
+    assert text.index("implement.py fetch") < text.index("implement.py route")
+    assert text.index("implement.py route") < text.index("implement.py check-cap")
+    cap = next(s for s in _steps("assess") if "check-cap" in s)
+    assert "if: steps.route.outputs.next == 'assess'" in cap
+    route = next(s for s in _steps("assess") if "implement.py route" in s)
+    assert "ACTOR_LOGIN: ${{ inputs.actor_login }}" in route
+    assert "DAILY_CAP: ${{ inputs.daily_cap }}" in route
 
 
 def test_the_limit_check_gets_its_number_from_an_input() -> None:

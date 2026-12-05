@@ -213,9 +213,15 @@ The model never merges, approves, labels, or touches `.github/`, lockfiles, hook
 
 ### Who can start a run
 
-- **An issue opened by an owner, member or collaborator**, when the repository variable `AGENT_AUTO` is `true`. Off by default.
+- **An issue opened by an owner, member or collaborator.** What it starts depends on the repository variable `AGENT_AUTO`:
+  - unset, or `assess` (the default): only assess it. No pull request is started; the comment says to apply `ready-to-implement` to have one attempted.
+  - `true`: assess it and, if it passes, open a pull request.
+  - anything else, such as `off`: nothing.
+  - An issue opened with `ready-to-implement` already on is handled by the label, as below.
 - **The `ready-to-implement` label**, whoever wrote the issue. The person who applied it must have write access (the action checks, whoever the author is), so a stranger's issue only runs because a maintainer chose it.
-- **Never** for a bot, for an issue labelled `no-agent`, or for one that already has a `repro:*` label. To run an assessed issue again, remove its `repro:*` labels and the assessment comment, and delete its `agent/issue-N` or `agent/issue-N-*` branch if the fix got that far, and take off `pr-open` if it is there; applying `ready-to-implement` again does nothing until then.
+  - On an issue with no assessment yet, it assesses and then fixes if the assessment passes.
+  - On an issue already assessed, it goes straight to the fix, **whatever the assessment said**: your label is the decision. The fix still changes nothing unless it can show the problem with a failing test. If you edited the issue enough that it should be assessed afresh, delete the assessment comment and remove the `repro:*` labels first.
+- **Never** for a bot, for an issue labelled `no-agent`, or for one labelled `pr-open` or `needs-human`. To run such an issue again, take that label off, delete its `agent/issue-N` or `agent/issue-N-*` branch if there is one, and apply `ready-to-implement` again.
 - **Not past the daily limit.** At most `AGENT_DAILY_CAP` assessments (default 5, `0` pauses everything) in 24 hours, counted from the assessment comments the workflow has left. An issue the limit stops gets one comment saying so; apply `ready-to-implement` again later. It is a soft limit: runs that start side by side can pass it together, so a burst of issues can overshoot by its size.
 
 ### Setting it up
@@ -246,12 +252,12 @@ The model never merges, approves, labels, or touches `.github/`, lockfiles, hook
    > [!WARNING]
    > That setting is one switch for two things: it also lets workflows in the repository **approve** pull requests. These actions never do. But if you rely on required reviews, check that an approval from a workflow cannot satisfy them, for example by requiring review from code owners.
 
-4. Optionally set `AGENT_AUTO` (`gh variable set AGENT_AUTO --body true`) so that your own new issues are worked on automatically.
+4. Your own new issues are now assessed automatically. Optionally set `AGENT_AUTO` to have them worked on too (`gh variable set AGENT_AUTO --body true`), or to turn the automatic assessment off (`--body off`). Without the token from step 2, each such run fails and leaves a comment saying so.
 
 ### What to expect
 
 - **One click per pull request, for `validate`.** A pull request opened with the workflow's own token does not start your repository's workflows on its own: GitHub creates the runs and holds them until a person clicks "Approve and run". That is the price of not putting a personal access token in a secret. The **review** does not wait for the click: the shared workflow's `review` job runs it on the new pull request straight away, reading only its diff. A failed review does not fail the run. Because the click would also start your own `pr-review.yml`, make that one skip these branches, or the pull request gets two reviews: add `&& !(startsWith(github.head_ref, 'agent/issue-') && github.event.pull_request.head.repo.full_name == github.repository)` to its job's `if:`. The repository check keeps a fork from skipping its own review by naming a branch like that.
-- **The model is a risk even so.** It reads text an outsider may have written, with your Claude token in the job's environment and a test command it can edit and run. Write the allowed commands narrowly, keep `AGENT_AUTO` off in a repository with strangers' issues, and read the design document's section on what could still go wrong.
+- **The model is a risk even so.** It reads text an outsider may have written, with your Claude token in the job's environment and a test command it can edit and run. Write the allowed commands narrowly, set `AGENT_AUTO` to `off` if you do not want a run without a person asking for it, and read the design document's section on what could still go wrong.
 - **A failed run says so, once.** If any stage fails, the issue gets one comment with a link to the log, and no pull request. It is not repeated for the same issue. A fix that changes nothing is not a failure: the issue gets `needs-human` and a comment saying the agent could not show the problem with a failing test.
 - **It uses your subscription,** not an API key. One small issue took about 15 seconds of model time across the two stages in a trial; heavy use is unmeasured.
 

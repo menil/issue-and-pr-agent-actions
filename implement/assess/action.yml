@@ -39,9 +39,12 @@ inputs:
     default: ''
 
 outputs:
+  next:
+    description: "What the run does next: 'assess' (this stage assessed it), 'fix' (it was assessed before and a maintainer's label asks for the fix), 'stop' (nothing to do) or 'capped' (a daily limit of 0 pauses the fix)."
+    value: ${{ steps.route.outputs.next }}
   capped:
     description: "'true' if the daily limit stopped this run before any model ran; the report stage then leaves its notice instead of an assessment."
-    value: ${{ steps.cap.outputs.capped }}
+    value: ${{ steps.route.outputs.next == 'capped' && 'true' || steps.cap.outputs.capped }}
   verdict:
     description: "The model's verdict as a JSON string, to be validated by the report stage; never trust it before that."
     value: ${{ steps.model.outputs.structured_output }}
@@ -74,8 +77,19 @@ runs:
         ACTOR_LOGIN: ${{ inputs.actor_login }}
       run: python ${{ github.action_path }}/../../src/implement.py fetch
 
+    - name: Decide what to do next
+      id: route
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github_token }}
+        ISSUE_NUMBER: ${{ inputs.issue_number }}
+        ACTOR_LOGIN: ${{ inputs.actor_login }}
+        DAILY_CAP: ${{ inputs.daily_cap }}
+      run: python ${{ github.action_path }}/../../src/implement.py route
+
     - name: Check the daily limit
       id: cap
+      if: steps.route.outputs.next == 'assess'
       shell: bash
       env:
         GITHUB_TOKEN: ${{ inputs.github_token }}
@@ -85,13 +99,13 @@ runs:
 
     - name: Build the verdict schema
       id: contract
-      if: steps.cap.outputs.capped != 'true'
+      if: steps.route.outputs.next == 'assess' && steps.cap.outputs.capped != 'true'
       shell: bash
       run: python ${{ github.action_path }}/../../src/implement.py schema
 
     - name: Build the prompt
       id: prompt
-      if: steps.cap.outputs.capped != 'true'
+      if: steps.route.outputs.next == 'assess' && steps.cap.outputs.capped != 'true'
       shell: bash
       env:
         REPO_NOTES: ${{ inputs.repository_notes }}
@@ -99,7 +113,7 @@ runs:
 
     - name: Assess the issue
       id: model
-      if: steps.cap.outputs.capped != 'true'
+      if: steps.route.outputs.next == 'assess' && steps.cap.outputs.capped != 'true'
       uses: anthropics/claude-code-action@8d70a0dd265122bd65b8e09d3d959e65373ae2a1 # v1.0.260
       with:
         claude_code_oauth_token: ${{ inputs.claude_code_oauth_token }}
