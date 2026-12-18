@@ -1,0 +1,39 @@
+name: Implement issue
+
+on:
+  issues:
+    types: [opened, labeled]
+
+# Nothing by default; the one job below asks for what the jobs it calls need between them.
+permissions: {}
+
+# One run per issue, queued and never cancelled halfway.
+concurrency:
+  group: implement-issue-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  implement:
+    # The most the called jobs need between them. Each of them asks for less, and none asks
+    # for `workflows`.
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    uses: menil/issue-and-pr-agent-actions/.github/workflows/implement.yml@v1
+    with:
+      agent_auto: ${{ vars.AGENT_AUTO }}
+      daily_cap: ${{ vars.AGENT_DAILY_CAP }}
+      assess_command_tools: 'Bash(just test:*),Bash(pytest:*),Bash(python -m pytest:*)'
+      fix_command_tools: 'Bash(just validate:*),Bash(just test:*),Bash(just lint:*),Bash(just check-format:*),Bash(just format:*),Bash(ruff:*),Bash(mypy:*),Bash(pytest:*),Bash(python -m pytest:*)'
+      repository_notes: |
+        This is a Python repository with dev tools managed by Nix (`shell.nix`) and `Justfile`.
+        Nix is already installed and its shell `PATH` is exported, so `just`, `ruff`, `mypy`, `pytest`, and `cmark-gfm` are available directly.
+        Run tests with `just test` (or `pytest tests/ -k ...` for a single test).
+        Run full validation (ruff check, mypy --strict, ruff format --check, pytest) with `just validate`.
+      install_nix: true
+      setup_command: |
+        nix-shell --quiet --run 'printf "%s\n" "$PATH"' | tr ':' '\n' >> "$GITHUB_PATH"
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
