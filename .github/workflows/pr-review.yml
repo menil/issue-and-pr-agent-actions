@@ -10,6 +10,9 @@ permissions:
 
 jobs:
   review:
+    # Skip branches opened by `implement-issue.yml`: `implement.yml` runs its own review job
+    # immediately, and clicking "Approve and run" for `validate` would otherwise review twice.
+    if: !(startsWith(github.head_ref, 'agent/issue-') && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository

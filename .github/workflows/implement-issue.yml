@@ -24,16 +24,24 @@ jobs:
     with:
       agent_auto: ${{ vars.AGENT_AUTO }}
       daily_cap: ${{ vars.AGENT_DAILY_CAP }}
-      assess_command_tools: 'Bash(just test:*),Bash(pytest:*),Bash(python -m pytest:*)'
-      fix_command_tools: 'Bash(just validate:*),Bash(just test:*),Bash(just lint:*),Bash(just check-format:*),Bash(just format:*),Bash(ruff:*),Bash(mypy:*),Bash(pytest:*),Bash(python -m pytest:*)'
+      # Invoke `pytest`, `ruff`, `mypy`, and `just lint`/`check-format` directly rather than
+      # `just test` or `python -m pytest`, because `implement/{assess,fix}` runs
+      # `actions/setup-python` after `setup_command`, shadowing bare `python` on PATH while
+      # Nix's compiled `pytest`/`mypy` wrappers bind directly to the Nix Python environment.
+      assess_command_tools: 'Bash(pytest:*)'
+      fix_command_tools: 'Bash(pytest:*),Bash(just lint:*),Bash(just check-format:*),Bash(just format:*),Bash(ruff:*),Bash(mypy:*)'
       repository_notes: |
         This is a Python repository with dev tools managed by Nix (`shell.nix`) and `Justfile`.
-        Nix is already installed and its shell `PATH` is exported, so `just`, `ruff`, `mypy`, `pytest`, and `cmark-gfm` are available directly.
-        Run tests with `just test` (or `pytest tests/ -k ...` for a single test).
-        Run full validation (ruff check, mypy --strict, ruff format --check, pytest) with `just validate`.
+        Nix store binaries (`just`, `ruff`, `mypy`, `pytest`, and `cmark-gfm`) are on `PATH`.
+        Run tests directly with `pytest tests/` (or `pytest tests/test_name.py -k ...`).
+        Do not use `just test`, `just validate`, or `python -m pytest` because bare `python`
+        on the runner points to a separate Python installation without `pytest`.
+        For full validation, run `just lint`, `just check-format`, and `pytest tests/`.
       install_nix: true
+      # `install_nix` only installs Nix itself; export `shell.nix`'s `/nix/store` bin paths
+      # so allowlisted tools run directly without permitting `Bash(nix-shell:*)`.
       setup_command: |
-        nix-shell --quiet --run 'printf "%s\n" "$PATH"' | tr ':' '\n' >> "$GITHUB_PATH"
+        nix-shell --quiet --run 'printf "%s\n" "$PATH"' | tr ':' '\n' | grep '^/nix/store/' >> "$GITHUB_PATH"
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
