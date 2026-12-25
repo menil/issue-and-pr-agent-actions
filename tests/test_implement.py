@@ -161,14 +161,36 @@ def test_the_issue_is_written_as_markdown() -> None:
     text = issue_markdown(check_issue(_raw()))
     assert text.startswith("# slugify leaves a hyphen\n\n")
     assert "It prints -hello-world-." in text
+    assert implement.BODY_TRUNCATED_MARKER not in text
 
 
 def test_title_and_body_are_cut_to_their_limits() -> None:
-    issue = check_issue(_raw(title="t" * 1000, body="b" * 20000))
+    assert implement.MAX_BODY_CHARS == 30_000
+    issue = check_issue(
+        _raw(title="t" * 1000, body="b" * (implement.MAX_BODY_CHARS + 5000))
+    )
     text = issue_markdown(issue)
     title, _, body = text.removeprefix("# ").partition("\n\n")
-    assert len(title) <= implement.MAX_TITLE_CHARS
-    assert len(body) <= implement.MAX_BODY_CHARS
+    keep = implement.MAX_BODY_CHARS - len(implement.BODY_TRUNCATED_MARKER)
+    assert len(title) == implement.MAX_TITLE_CHARS
+    assert len(body) == implement.MAX_BODY_CHARS
+    assert body == "b" * keep + implement.BODY_TRUNCATED_MARKER
+
+
+def test_a_body_within_the_limit_is_kept_whole_without_a_truncation_marker() -> None:
+    exact = "b" * implement.MAX_BODY_CHARS
+    assert issue_markdown(check_issue(_raw(body=exact))).endswith(f"\n\n{exact}")
+
+    # Invisible characters are stripped before measuring, so they cannot trigger truncation.
+    padded_with_hidden = exact + "\U000e0049" * 100
+    text = issue_markdown(check_issue(_raw(body=padded_with_hidden)))
+    assert text.endswith(f"\n\n{exact}")
+    assert implement.BODY_TRUNCATED_MARKER not in text
+
+    one_over = exact + "x"
+    keep = implement.MAX_BODY_CHARS - len(implement.BODY_TRUNCATED_MARKER)
+    cut = issue_markdown(check_issue(_raw(body=one_over)))
+    assert cut.endswith(f"\n\n{'b' * keep}{implement.BODY_TRUNCATED_MARKER}")
 
 
 def test_characters_a_reader_cannot_see_are_removed() -> None:
