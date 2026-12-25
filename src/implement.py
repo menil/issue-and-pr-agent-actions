@@ -50,7 +50,8 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 WRITE_PERMISSIONS = frozenset({"admin", "maintain", "write"})
 
 MAX_TITLE_CHARS = 300
-MAX_BODY_CHARS = 6000
+MAX_BODY_CHARS = 30_000
+BODY_TRUNCATED_MARKER = "\n\n_(issue body truncated)_"
 MAX_EVIDENCE_CHARS = 1500
 MAX_SUMMARY_CHARS = 600
 
@@ -273,7 +274,12 @@ def actor_permission(repo: str, login: str, token: str) -> str:
 def issue_markdown(issue: TrustedIssue) -> str:
     """The issue as the file the model reads, with what a reader cannot see removed."""
     title = " ".join(strip_invisible_chars(issue.title).split())[:MAX_TITLE_CHARS]
-    body = strip_invisible_chars(issue.body)[:MAX_BODY_CHARS]
+    cleaned = strip_invisible_chars(issue.body)
+    if len(cleaned) > MAX_BODY_CHARS:
+        keep = MAX_BODY_CHARS - len(BODY_TRUNCATED_MARKER)
+        body = f"{cleaned[:keep]}{BODY_TRUNCATED_MARKER}"
+    else:
+        body = cleaned
     return f"# {title}\n\n{body}"
 
 

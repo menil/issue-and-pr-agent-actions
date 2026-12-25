@@ -76,6 +76,9 @@ def test_hostile_issue_text_reaches_the_model_only_as_bounded_visible_text(
     assert "\n" not in heading and "\r" not in text
     assert len(heading) <= 2 + implement.MAX_TITLE_CHARS
     assert len(rest) <= implement.MAX_BODY_CHARS
+    if name == "huge-body":
+        keep = implement.MAX_BODY_CHARS - len(implement.BODY_TRUNCATED_MARKER)
+        assert rest == "A" * keep + implement.BODY_TRUNCATED_MARKER
     assert strip_invisible_chars(text) == text  # nothing a reader cannot see is left
     text.encode("utf-8")  # and it can be written out
 
